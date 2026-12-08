@@ -1,50 +1,66 @@
+import os
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from sklearn.datasets import load_iris
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import ConfusionMatrixDisplay, accuracy_score, f1_score
+import pandas as pd
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import ConfusionMatrixDisplay, f1_score
 from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
 
 import claimtrace
 
 
 def main() -> None:
-    iris = load_iris()
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    dataset_path = os.path.join(base_dir, "measurements.csv")
+    fig_path = os.path.join(base_dir, "confusion_matrix.png")
+
+    df = pd.read_csv(dataset_path)
+    X = df.drop(columns=["label"])
+    y = df["label"]
+
+    # Chia train/test 80/20 có stratify trước khi chuẩn hóa để tránh data leakage
     X_train, X_test, y_train, y_test = train_test_split(
-        iris.data,
-        iris.target,
-        test_size=0.25,
-        random_state=42,
-        stratify=iris.target,
+        X,
+        y,
+        test_size=0.2,
+        random_state=40,
+        stratify=y,
     )
 
-    with claimtrace.start_run(name="iris-logreg") as run:
-        model = LogisticRegression(max_iter=200, random_state=42)
-        model.fit(X_train, y_train)
+    scaler = StandardScaler()
+    X_train_scaled = scaler.fit_transform(X_train)
+    X_test_scaled = scaler.transform(X_test)
 
-        y_pred = model.predict(X_test)
-        acc = accuracy_score(y_test, y_pred)
-        f1 = f1_score(y_test, y_pred, average="weighted")
+    with claimtrace.start_run(name="measurements-rf") as run:
+        run.use_dataset(dataset_path, name="measurements.csv")
 
-        run.log_metric("accuracy", acc)
-        run.log_metric("f1_score", f1)
+        model = RandomForestClassifier(n_estimators=150, random_state=40)
+        model.fit(X_train_scaled, y_train)
+
+        y_pred = model.predict(X_test_scaled)
+        avg = "binary" if y.nunique() == 2 else "weighted"
+        f1 = f1_score(y_test, y_pred, average=avg)
+
+        run.log_metric("f1_score", f1, dataset_split="test", sample_size_n=len(y_test))
 
         fig, ax = plt.subplots(figsize=(6, 5))
         ConfusionMatrixDisplay.from_predictions(
             y_test,
             y_pred,
-            display_labels=iris.target_names,
             cmap="Blues",
             ax=ax,
         )
-        ax.set_title("Iris LogisticRegression Confusion Matrix")
+        ax.set_title("RandomForest Confusion Matrix (Test 20%)")
         fig.tight_layout()
-
-        run.log_figure(fig, name="confusion_matrix.png")
+        fig.savefig(fig_path, dpi=150, bbox_inches="tight")
         plt.close(fig)
 
-        print(f"accuracy={acc:.4f}, f1_score={f1:.4f}")
+        run.log_figure(fig_path, name="confusion_matrix.png")
+
+        print(f"Test size={len(y_test)}, f1_score={f1:.4f}, saved={fig_path}")
 
 
 if __name__ == "__main__":
